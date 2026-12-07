@@ -1,0 +1,25 @@
+name: tests
+
+# Runs the unit tests on every pull request and on every push to main.
+# The tests need no Mininet, Open vSwitch or Ryu (they test pure Python logic), so a plain
+# GitHub runner is enough. Install only what the tests import.
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install pytest networkx matplotlib scipy
+      - name: Run pytest
+        run: python -m pytest -q tests

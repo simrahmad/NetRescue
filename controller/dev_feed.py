@@ -1,58 +1,93 @@
 #!/usr/bin/env python3
-"""Development tool: write a fake metrics snapshot for the adaptive controller.
+"""Development tool: write a fake metrics snapshot for the adaptive controller.  OWNER: Simrah
 
-NOT the monitoring code (that is Member 3's monitoring/ folder). This only lets
-Simrah test the controller before live metrics exist.
+NOT the monitoring code (that is M3's monitoring/ folder). This lets the controller be tested
+before live metrics exist, on any topology (default isp11, or NETRESCUE_TOPO).
 
-  python controller/dev_feed.py normal    both paths healthy (Path A is cheaper)
-  python controller/dev_feed.py congest   Path A link s1-s2 congested (loss, delay, load)
-  python controller/dev_feed.py fail      Path A link s1-s2 down
-  python controller/dev_feed.py recover   same as normal
+  python controller/dev_feed.py normal      every link healthy
+  python controller/dev_feed.py congest     the fault link congested (loss, delay, load)
+  python controller/dev_feed.py fail        the fault link down
+  python controller/dev_feed.py multi_fail  isp11 only: s4-s5 and s5-s7 down
+  python controller/dev_feed.py recover     same as normal
 
-The controller re-reads the file every second, so a state held for 3 seconds
-counts as 3 consecutive readings (hysteresis needs 3).
+The fault link is s4-s5 on isp11 (where flows F1 and F3 meet) and s1-s2 on the diamond; change
+it with --link. The controller re-reads the file every second (make adaptive-dev), so a state
+held for 3 seconds counts as 3 consecutive readings, which is what hysteresis needs.
 Output file: $NETRESCUE_DEV_FEED or /tmp/netrescue_feed.json
 """
 import argparse
 import json
 import os
+import sys
 from datetime import datetime, timezone
 
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if ROOT not in sys.path:
+    sys.path.insert(0, ROOT)
+
+from topology.loader import load_topology      # noqa: E402
+
 DEFAULT_FILE = "/tmp/netrescue_feed.json"
+SCENARIOS = ("normal", "congest", "fail", "multi_fail", "recover")
+FAULT_LINK = {"isp11": "s4-s5", "diamond": "s1-s2"}
+MULTI_FAIL_LINKS = ("s4-s5", "s5-s7")
 
 
-def _link(link, latency, loss, util, status="up", capacity=10):
-    return {"link": link, "latency_ms": latency, "loss_pct": loss,
+def _link(link_id, latency, loss, util, capacity, status="up"):
+    return {"link": link_id, "latency_ms": latency, "loss_pct": loss,
             "throughput_mbps": round(util * capacity, 2), "util": util,
             "capacity_mbps": capacity, "status": status}
 
 
-def snapshot(scenario, now=None):
-    """Return a metrics snapshot dict following docs/api_contract.md."""
-    a1 = _link("s1-s2", 10.0, 0.0, 0.10)
-    a2 = _link("s2-s4", 10.0, 0.0, 0.10)
-    b1 = _link("s1-s3", 24.0, 0.0, 0.05, capacity=5)
-    b2 = _link("s3-s4", 24.0, 0.0, 0.05, capacity=5)
-    if scenario == "congest":
-        a1 = _link("s1-s2", 145.0, 4.2, 0.92, "congested")
-    elif scenario == "fail":
-        a1 = _link("s1-s2", None, 100.0, 0.0, "down")
-    elif scenario not in ("normal", "recover"):
-        raise ValueError("unknown scenario %r" % (scenario,))
+def fault_link(topo, link=None):
+    """The link the scenarios hit: the argument, else the topology's usual one."""
+    if link is not None:
+        topo.link(link)                              # raises ValueError if unknown
+        return link
+    return FAULT_LINK.get(topo.name, topo.link_ids[0])
+
+
+def snapshot(scenario, topo=None, link=None, now=None):
+    """Metrics snapshot (docs/api_contract.md) for a scenario, one entry per link."""
+    topo = topo or load_topology()
+    if scenario not in SCENARIOS:
+        raise ValueError("unknown scenario %r (choose from %s)" % (scenario, ", ".join(SCENARIOS)))
+    hit = fault_link(topo, link)
+    down = set()
+    if scenario == "fail":
+        down = {hit}
+    elif scenario == "multi_fail":
+        if not all(l in topo.link_ids for l in MULTI_FAIL_LINKS):
+            raise ValueError("multi_fail needs links %s" % " and ".join(MULTI_FAIL_LINKS))
+        down = set(MULTI_FAIL_LINKS)
+    links = []
+    for l in topo.links:
+        rtt = 2.0 * l.delay_ms                       # probes measure the round trip
+        if l.id in down:
+            links.append(_link(l.id, None, 100.0, 0.0, l.bw_mbps, "down"))
+        elif scenario == "congest" and l.id == hit:
+            links.append(_link(l.id, round(rtt + 135.0, 2), 4.2, 0.92, l.bw_mbps, "congested"))
+        else:
+            links.append(_link(l.id, rtt, 0.0, 0.10, l.bw_mbps))
     stamp = now or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    return {"timestamp": stamp, "links": [a1, a2, b1, b2]}
+    return {"timestamp": stamp, "links": links}
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("scenario", choices=["normal", "congest", "fail", "recover"])
+    parser.add_argument("scenario", choices=SCENARIOS)
     parser.add_argument("--file", default=os.environ.get("NETRESCUE_DEV_FEED", DEFAULT_FILE))
-    args = parser.parse_args()
+    parser.add_argument("--topo", default=None, help="topology name or file (default NETRESCUE_TOPO or isp11)")
+    parser.add_argument("--link", default=None, help="fault link, e.g. s4-s5")
+    args = parser.parse_args(argv)
+    topo = load_topology(args.topo)
+    snap = snapshot(args.scenario, topo, args.link)
     tmp = args.file + ".tmp"
     with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(snapshot(args.scenario), f, indent=2)
+        json.dump(snap, f, indent=2)
     os.replace(tmp, args.file)           # atomic: the controller never reads half a file
-    print("wrote %s scenario to %s" % (args.scenario, args.file))
+    print("wrote %s scenario (%s, %d links) to %s" % (args.scenario, topo.name,
+                                                      len(snap["links"]), args.file))
 
 
 if __name__ == "__main__":

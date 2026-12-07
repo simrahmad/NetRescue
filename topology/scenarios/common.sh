@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Shared helpers for the NetRescue scenario scripts.  OWNER: Zainab Fatima
-# Sourced by delay.sh, loss.sh, bandwidth.sh, link_fail.sh, clear_all.sh.
+# Sourced by delay.sh, loss.sh, bandwidth.sh, link_fail.sh, multi_fail.sh, clear_all.sh.
 #
 # WHY NOT "tc qdisc add ... root netem"?
 #   Mininet's TCLink already installed, on every core interface:
@@ -11,32 +11,34 @@
 #   If a link has no netem (topology built without TCLink delay) a root netem is
 #   created and removed again on clear.
 #
-# Impaired link:  env NETRESCUE_LINK (default s1-s2, the first hop of Path A).
+# Topology: everything link-specific (interface names, healthy delay and rate) is read
+#   from the topology JSON by topo_info.py, so the scripts work on any link of any
+#   topology. env NR_TOPOLOGY = name or path (default isp11; "diamond" for the old network).
+#   The interface names follow the port rule of data/topologies/README.md, which is the one
+#   the Mininet builder and topology/loader.py use. (The old topology/diamond_topo.py uses a
+#   different port map for s2, s3 and s4: use the loader-based builder with diamond.json.)
+#
+# Impaired link:  env NETRESCUE_LINK (default s4-s5, Denver - Kansas City: the link every
+#   scenario of the study hits, brief section 4.4).
 #   Delay, loss and bandwidth are applied to the interface that carries the
-#   h1 -> h2 direction (the lower-numbered switch), so "delay add 100ms" raises
-#   the ping RTT by 100 ms and "loss add 5%" gives about 5 percent ping loss.
-#   link_fail takes both ends of the link down.
+#   lower -> higher numbered switch direction (the first switch of the link id, which is the
+#   direction of flows F1 and F3), so "delay add 100ms" raises the ping RTT by 100 ms and
+#   "loss add 5%" gives about 5 percent ping loss.
+#   link_fail takes both ends of the link down; multi_fail takes several links down.
 #
 # Event line printed by every scenario (M5: parse this for recovery time):
 #   EVENT <epoch_seconds.nanoseconds> <event_name> <link> <detail>
 #   also appended to $NR_STATE_DIR/events.log
 #
-# Test hooks: TC, IP (command names), NR_SKIP_ROOT_CHECK=1, NR_STATE_DIR.
+# Test hooks: TC, IP (command names), NR_PYTHON, NR_TOPOLOGY, NR_SKIP_ROOT_CHECK=1,
+# NR_STATE_DIR.
 
 TC="${TC:-tc}"
 IP="${IP:-ip}"
 NR_STATE_DIR="${NR_STATE_DIR:-/tmp/netrescue_scenarios}"
-NR_LINK="${NETRESCUE_LINK:-s1-s2}"
-
-# Original (healthy) link properties. MUST match topology/diamond_topo.py
-# (PATH_A / PATH_B); tests/test_scenarios.py checks this.
-#   link   base delay (ms)   base rate
-nr_base_delay_ms() {
-  case "$1" in s1-s2|s2-s4) echo 5 ;; s1-s3|s3-s4) echo 12 ;; *) return 1 ;; esac
-}
-nr_base_rate_mbit() {
-  case "$1" in s1-s2|s2-s4) echo 10 ;; s1-s3|s3-s4) echo 5 ;; *) return 1 ;; esac
-}
+NR_LINK="${NETRESCUE_LINK:-s4-s5}"
+NR_PYTHON="${NR_PYTHON:-python3}"
+NR_COMMON_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 nr_die() { echo "ERROR: $*" >&2; exit 1; }
 
@@ -45,15 +47,18 @@ nr_require_root() {
   [ "$(id -u)" -eq 0 ] || nr_die "must run as root:  sudo bash $0 $*"
 }
 
-# Sets NR_IF_DATA (carries h1->h2 traffic) and NR_IF_PEER (other end).
+# Reads the link from the topology (see topo_info.py) and sets
+#   NR_IF_DATA (carries the first-switch -> second-switch direction), NR_IF_PEER (other end),
+#   NR_BASE_DELAY_MS and NR_BASE_RATE_MBIT (the healthy values, restored by every "clear").
 nr_link_ifaces() {
-  case "$1" in
-    s1-s2) NR_IF_DATA=s1-eth2; NR_IF_PEER=s2-eth1 ;;
-    s1-s3) NR_IF_DATA=s1-eth3; NR_IF_PEER=s3-eth1 ;;
-    s2-s4) NR_IF_DATA=s2-eth2; NR_IF_PEER=s4-eth1 ;;
-    s3-s4) NR_IF_DATA=s3-eth2; NR_IF_PEER=s4-eth2 ;;
-    *) nr_die "unknown link '$1' (use s1-s2, s1-s3, s2-s4 or s3-s4)" ;;
-  esac
+  local out
+  out="$("$NR_PYTHON" "$NR_COMMON_DIR/topo_info.py" link "$1")" || exit 1
+  eval "$out"
+}
+
+# All core link ids of the topology, one per line.
+nr_all_links() {
+  "$NR_PYTHON" "$NR_COMMON_DIR/topo_info.py" links
 }
 
 nr_require_iface() {

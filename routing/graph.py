@@ -1,12 +1,20 @@
 """Graph model for NetRescue.  OWNER: Zainab Fatima
 
 Input:  link costs {"s1-s2": 0.35, ...} (from routing/cost.py)
-Output: graph used by dijkstra.py, and per-path costs for the PathSelector
+Output: graph used by dijkstra.py, and per-path costs
+
+Two layers live here:
+  * general helpers that work for ANY topology (build_graph, path_links, path_cost,
+    topology_links, topology_graph) - used by the routing engine and routers;
+  * the Week 1 diamond constants (CORE_LINKS, PATHS, full_route ...) - kept because
+    monitoring/publisher.py and the legacy AdaptiveRouter still import them.
 """
 import re
+from collections import namedtuple
 
 INF = float("inf")
 
+# ---- Week 1 diamond constants (legacy; do not use for new code) -------------
 # The four routed core links. Host links are not routed.
 CORE_LINKS = ["s1-s2", "s1-s3", "s2-s4", "s3-s4"]
 
@@ -97,3 +105,44 @@ def path_name_of(nodes):
         if nodes == switches:
             return name
     return None
+
+
+# ---- general topology helpers ---------------------------------------------
+Link = namedtuple("Link", "id a b bw_mbps delay_ms")
+
+
+def _field(obj, key):
+    """Read a field from a dict or an object (the shared loader may use either)."""
+    if isinstance(obj, dict):
+        return obj[key]
+    return getattr(obj, key)
+
+
+def switch_ids(topo):
+    """Switch ids of a topology (elements may be ids, dicts or objects with .id)."""
+    return [s if isinstance(s, str) else _field(s, "id") for s in topo.switches]
+
+
+def topology_links(topo):
+    """Return the links of a topology as Link tuples with canonical ids
+    (lower-numbered switch first), in file order."""
+    links = []
+    for l in topo.links:
+        a, b = _field(l, "a"), _field(l, "b")
+        links.append(Link(link_id(a, b), a, b, float(_field(l, "bw_mbps")),
+                          float(_field(l, "delay_ms"))))
+    return links
+
+
+def topology_graph(topo, link_costs):
+    """Adjacency dict for a topology. Every switch is a node (even if all its links
+    are down) and every link is an edge in both directions.
+
+    link_costs: {"s4-s5": 0.31, ...}. A link with no entry gets cost infinity.
+    """
+    graph = {sw: {} for sw in switch_ids(topo)}
+    for link in topology_links(topo):
+        cost = link_costs.get(link.id, INF)
+        graph[link.a][link.b] = cost
+        graph[link.b][link.a] = cost
+    return graph

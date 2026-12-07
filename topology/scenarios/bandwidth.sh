@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
-# Limit bandwidth on Path A.  OWNER: Zainab Fatima
+# Limit the bandwidth of a link.  OWNER: Zainab Fatima
 # Usage: sudo bash bandwidth.sh add 2mbit | sudo bash bandwidth.sh clear | bash bandwidth.sh status
 #   rate: <number>kbit|mbit|gbit (example 2mbit). "clear" restores the original
-#   rate (10 Mbit on Path A, 5 Mbit on Path B).
-#   Link: env NETRESCUE_LINK (default s1-s2).
+#   rate of the link from the topology JSON (bw_mbps, e.g. 20 Mbit on s4-s5).
+#   Link: env NETRESCUE_LINK (default s4-s5).
 #
 # Implementation note: the stub suggested tbf, but Mininet's TCLink already
 # rate-limits every link with an htb class, and tbf cannot sit beside it. So we
@@ -11,7 +11,7 @@
 #
 # NOTE for monitoring (M3): after the cap the link is saturated at a rate far
 # below its nominal capacity. If utilization is computed against the NOMINAL
-# 10 Mbps it will stay low (e.g. 0.2). The cap still shows up as higher latency
+# capacity (20 Mbps on s4-s5, 2 Mbps cap) it will stay low (e.g. 0.1). The cap still shows up as higher latency
 # (the queue fills) and loss, which the cost formula uses.
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -22,7 +22,7 @@ usage() { echo "Usage: sudo bash $0 add <rate e.g. 2mbit> | clear | status" >&2;
 cmd="${1:-}"; [ -n "$cmd" ] || usage
 
 nr_link_ifaces "$NR_LINK"
-base_rate="$(nr_base_rate_mbit "$NR_LINK")mbit"
+base_rate="${NR_BASE_RATE_MBIT}mbit"
 
 # Finds the htb class of a device; sets NR_CLASSID and NR_CLASS_PARENT.
 nr_find_htb_class() {

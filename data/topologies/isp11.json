@@ -1,0 +1,45 @@
+{
+  "name": "isp11",
+  "switches": [
+    {"id": "s1", "name": "Seattle", "pos": [80, 60]},
+    {"id": "s2", "name": "Sunnyvale", "pos": [60, 250]},
+    {"id": "s3", "name": "Los Angeles", "pos": [120, 390]},
+    {"id": "s4", "name": "Denver", "pos": [330, 220]},
+    {"id": "s5", "name": "Kansas City", "pos": [480, 250]},
+    {"id": "s6", "name": "Houston", "pos": [470, 430]},
+    {"id": "s7", "name": "Indianapolis", "pos": [640, 250]},
+    {"id": "s8", "name": "Chicago", "pos": [630, 110]},
+    {"id": "s9", "name": "Atlanta", "pos": [700, 390]},
+    {"id": "s10", "name": "Washington", "pos": [820, 270]},
+    {"id": "s11", "name": "New York", "pos": [900, 140]}
+  ],
+  "hosts": [
+    {"id": "h1", "switch": "s1", "ip": "10.0.0.1"},
+    {"id": "h2", "switch": "s2", "ip": "10.0.0.2"},
+    {"id": "h3", "switch": "s3", "ip": "10.0.0.3"},
+    {"id": "h4", "switch": "s4", "ip": "10.0.0.4"},
+    {"id": "h5", "switch": "s5", "ip": "10.0.0.5"},
+    {"id": "h6", "switch": "s6", "ip": "10.0.0.6"},
+    {"id": "h7", "switch": "s7", "ip": "10.0.0.7"},
+    {"id": "h8", "switch": "s8", "ip": "10.0.0.8"},
+    {"id": "h9", "switch": "s9", "ip": "10.0.0.9"},
+    {"id": "h10", "switch": "s10", "ip": "10.0.0.10"},
+    {"id": "h11", "switch": "s11", "ip": "10.0.0.11"}
+  ],
+  "links": [
+    {"id": "s1-s2", "a": "s1", "b": "s2", "bw_mbps": 20, "delay_ms": 11},
+    {"id": "s1-s4", "a": "s1", "b": "s4", "bw_mbps": 20, "delay_ms": 10},
+    {"id": "s2-s3", "a": "s2", "b": "s3", "bw_mbps": 20, "delay_ms": 4},
+    {"id": "s2-s4", "a": "s2", "b": "s4", "bw_mbps": 20, "delay_ms": 9},
+    {"id": "s3-s6", "a": "s3", "b": "s6", "bw_mbps": 10, "delay_ms": 12},
+    {"id": "s4-s5", "a": "s4", "b": "s5", "bw_mbps": 20, "delay_ms": 5},
+    {"id": "s5-s6", "a": "s5", "b": "s6", "bw_mbps": 10, "delay_ms": 6},
+    {"id": "s5-s7", "a": "s5", "b": "s7", "bw_mbps": 20, "delay_ms": 4},
+    {"id": "s6-s9", "a": "s6", "b": "s9", "bw_mbps": 10, "delay_ms": 7},
+    {"id": "s7-s8", "a": "s7", "b": "s8", "bw_mbps": 20, "delay_ms": 2},
+    {"id": "s7-s9", "a": "s7", "b": "s9", "bw_mbps": 10, "delay_ms": 5},
+    {"id": "s8-s11", "a": "s8", "b": "s11", "bw_mbps": 20, "delay_ms": 7},
+    {"id": "s9-s10", "a": "s9", "b": "s10", "bw_mbps": 10, "delay_ms": 5},
+    {"id": "s10-s11", "a": "s10", "b": "s11", "bw_mbps": 20, "delay_ms": 2}
+  ]
+}

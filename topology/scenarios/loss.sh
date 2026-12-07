@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Add or remove packet loss on Path A.  OWNER: Zainab Fatima
+# Add or remove packet loss on a link.  OWNER: Zainab Fatima
 # Usage: sudo bash loss.sh add 5% | sudo bash loss.sh clear | bash loss.sh status
 #   value: 5%, 2.5 (the % sign is optional), 0-100. Applied with tc netem on
 #   the h1->h2 direction, so ping loss is about the given percentage.
-#   Link: env NETRESCUE_LINK (default s1-s2). The link's normal delay is kept.
-#   Verify:  tc qdisc show dev s1-eth2   (or: bash loss.sh status)
+#   Link: env NETRESCUE_LINK (default s4-s5). The link's normal delay is kept.
+#   Verify:  tc qdisc show dev s4-eth4   (or: bash loss.sh status)
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
@@ -14,7 +14,7 @@ usage() { echo "Usage: sudo bash $0 add <loss e.g. 5%> | clear | status" >&2; ex
 cmd="${1:-}"; [ -n "$cmd" ] || usage
 
 nr_link_ifaces "$NR_LINK"
-base_ms="$(nr_base_delay_ms "$NR_LINK")"
+base_ms="$NR_BASE_DELAY_MS"
 
 case "$cmd" in
   add)

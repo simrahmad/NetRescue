@@ -1,0 +1,19 @@
+{
+  "name": "diamond",
+  "switches": [
+    {"id": "s1", "name": "s1", "pos": [100, 200]},
+    {"id": "s2", "name": "s2", "pos": [300, 80]},
+    {"id": "s3", "name": "s3", "pos": [300, 320]},
+    {"id": "s4", "name": "s4", "pos": [500, 200]}
+  ],
+  "hosts": [
+    {"id": "h1", "switch": "s1", "ip": "10.0.0.1"},
+    {"id": "h2", "switch": "s4", "ip": "10.0.0.2"}
+  ],
+  "links": [
+    {"id": "s1-s2", "a": "s1", "b": "s2", "bw_mbps": 10, "delay_ms": 5},
+    {"id": "s1-s3", "a": "s1", "b": "s3", "bw_mbps": 5, "delay_ms": 12},
+    {"id": "s2-s4", "a": "s2", "b": "s4", "bw_mbps": 10, "delay_ms": 5},
+    {"id": "s3-s4", "a": "s3", "b": "s4", "bw_mbps": 5, "delay_ms": 12}
+  ]
+}

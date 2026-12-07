@@ -6,8 +6,8 @@ import os
 import pytest
 
 from routing import AdaptiveRouter, PathSelector, build_graph, shortest_path
-from routing.cost import (DEFAULT_WEIGHTS, DOWN_COST, all_link_costs, cost_breakdown,
-                          link_cost, normalize)
+from routing.cost import (DEFAULT_WEIGHTS, DOWN_COST, MISSING_LATENCY_MS, all_link_costs,
+                          cost_breakdown, link_cost, normalize, path_summary, util_penalty)
 from routing.graph import (CORE_LINKS, all_path_costs, full_route, link_id,
                            path_cost, path_links)
 
@@ -30,8 +30,9 @@ def snapshot(a_lat=10, a_loss=0.0, a_util=0.1, a_status="up",
     ]}
 
 
-# ---------------------------------------------------------------- cost.py
+# ---------------------------------------------------------------- cost.py (v2)
 def test_normalize_clips_and_handles_missing():
+    """normalize() is a version-1 helper kept for old callers; v2 itself does not clip."""
     assert normalize(100, 200) == 0.5
     assert normalize(500, 200) == 1.0
     assert normalize(-5, 200) == 0.0
@@ -42,11 +43,52 @@ def test_normalize_clips_and_handles_missing():
 
 
 def test_link_cost_formula():
+    # L = 100/100 = 1, P = 1 (5 percent loss is the reference), U = 0.5**2 = 0.25
     m = link("s1-s2", lat=100, loss=5, util=0.5)
-    # L=0.5, P=0.5, U=0.5 with weights 0.4/0.4/0.2 -> 0.5
-    assert link_cost(m) == pytest.approx(0.5)
     b = cost_breakdown(m)
+    assert (b["L"], b["P"], b["U"]) == pytest.approx((1.0, 1.0, 0.25))
+    assert link_cost(m) == pytest.approx(0.4 * 1 + 0.4 * 1 + 0.2 * 0.25)
     assert b["latency_term"] + b["loss_term"] + b["util_term"] == pytest.approx(b["cost"])
+
+
+def test_latency_is_not_clipped():
+    """v1 clipped at 200 ms, so 100 ms and 500 ms looked alike. v2 keeps the order."""
+    c = [link_cost(link("x", lat=l, loss=0, util=0)) for l in (10, 100, 200, 500, 5000)]
+    assert c == sorted(c) and len(set(c)) == len(c)
+    assert link_cost(link("x", lat=500, loss=0, util=0)) == pytest.approx(
+        5 * link_cost(link("x", lat=100, loss=0, util=0)))
+
+
+def test_loss_term_is_additive_along_a_path():
+    """-ln(1-p) makes two lossy hops cost exactly as much as one hop with the same
+    end-to-end loss 1-(1-p1)(1-p2)."""
+    w = {"alpha": 0.0, "beta": 1.0, "gamma": 0.0}
+    two_hops = link_cost(link("a", loss=5.0), w) + link_cost(link("b", loss=8.0), w)
+    end_to_end = 100 * (1 - (1 - 0.05) * (1 - 0.08))
+    assert two_hops == pytest.approx(link_cost(link("c", loss=end_to_end), w))
+    # a plain sum of percentages would NOT have this property
+    assert 5.0 + 8.0 != pytest.approx(end_to_end)
+
+
+def test_utilization_penalty_is_convex():
+    for model in ("square", "mm1"):
+        f = lambda u: util_penalty(u, model)
+        steps = [f(u / 10) for u in range(0, 10)]
+        diffs = [b - a for a, b in zip(steps, steps[1:])]
+        assert all(d2 >= d1 - 1e-12 for d1, d2 in zip(diffs, diffs[1:])), model
+        assert f(0.9) - f(0.8) > 3 * (f(0.2) - f(0.1)) > 0, model     # a full link is avoided
+
+
+def test_mm1_penalty_is_capped_and_params_validated():
+    assert util_penalty(1.0, "mm1", cap=10) == 10
+    assert util_penalty(0.999, "mm1", cap=10) == 10
+    assert util_penalty(0.5, "mm1") == pytest.approx(1.0)
+    m = link("x", lat=0, loss=0, util=0.5)
+    assert link_cost(m, params={"util_model": "mm1"}) == pytest.approx(0.2 * 1.0)
+    for bad in (dict(util_model="cubic"), dict(l_ref_ms=0), dict(p_ref_pct=100),
+                dict(util_cap=0), dict(unknown=1)):
+        with pytest.raises(ValueError):
+            link_cost(m, params=bad)
 
 
 def test_down_link_is_infinite_and_congested_is_not():
@@ -61,10 +103,30 @@ def test_cost_grows_with_each_metric():
     assert link_cost(link("x", util=0.9)) > base
 
 
-def test_missing_latency_is_worst_case_but_missing_util_is_not():
+def test_costs_are_non_negative_and_up_links_finite_for_any_input():
+    """Gate H1b: all costs non-negative; up/congested finite; down infinite."""
+    import random
+    rnd = random.Random(3)
+    odd = [None, float("nan"), float("inf"), -5, 0, 1e9, 100, 250, "x"]
+    for _ in range(2000):
+        m = {"link": "s1-s2", "status": rnd.choice(["up", "congested", "down", "UP"]),
+             "latency_ms": rnd.choice(odd + [rnd.uniform(0, 500)]),
+             "loss_pct": rnd.choice(odd[:-1] + [rnd.uniform(0, 100)]),
+             "util": rnd.choice(odd[:-1] + [rnd.random()])}
+        for model in ("square", "mm1"):
+            c = link_cost(m, params={"util_model": model})
+            if m["status"] == "down":
+                assert c == math.inf
+            else:
+                assert 0 <= c < math.inf, m
+
+
+def test_missing_latency_is_pessimistic_but_missing_util_is_not():
     m = {"link": "s1-s2", "latency_ms": None, "loss_pct": 100, "status": "up"}
-    assert cost_breakdown(m)["L"] == 1.0
-    assert cost_breakdown(m)["U"] == 0.0
+    b = cost_breakdown(m)
+    assert b["L"] == pytest.approx(MISSING_LATENCY_MS / 100.0) and b["U"] == 0.0
+    assert b["cost"] < math.inf                       # 100 percent loss but "up": still finite
+    assert b["cost"] > link_cost(link("x", lat=200, loss=0, util=0))
 
 
 def test_weights_are_validated():
@@ -72,6 +134,24 @@ def test_weights_are_validated():
         link_cost(link("x"), {"alpha": 1, "beta": 1})
     with pytest.raises(ValueError):
         link_cost(link("x"), {"alpha": -1, "beta": 1, "gamma": 1})
+    with pytest.raises(ValueError):
+        link_cost(link("x"), {"alpha": float("inf"), "beta": 1, "gamma": 1})
+
+
+def test_zero_weight_removes_a_term():
+    m = link("x", lat=80, loss=5, util=0.7)
+    assert link_cost(m, {"alpha": 1, "beta": 0, "gamma": 0}) == pytest.approx(0.8)
+
+
+def test_path_summary_composes_loss_and_takes_the_bottleneck():
+    by_id = {"s1-s2": link("s1-s2", lat=10, loss=5, util=0.3),
+             "s2-s4": link("s2-s4", lat=20, loss=8, util=0.9)}
+    s = path_summary(by_id, ["s1-s2", "s2-s4"])
+    assert s["latency_ms"] == 30
+    assert s["loss_pct"] == pytest.approx(100 * (1 - 0.95 * 0.92))
+    assert s["bottleneck_util"] == 0.9 and not s["down"]
+    by_id["s2-s4"]["status"] = "down"
+    assert path_summary(by_id, ["s1-s2", "s2-s4"])["down"]
 
 
 def test_all_link_costs_accepts_snapshot_and_list():
@@ -84,10 +164,9 @@ def test_mock_metrics_file_works():
     with open(os.path.join(ROOT, "data", "mock_metrics.json")) as f:
         mock = json.load(f)["metrics"]
     costs = all_link_costs(mock)
-    assert set(costs) == set(CORE_LINKS)
-    # the mock describes a congested Path A, so B must be cheaper
-    paths = all_path_costs(costs)
-    assert paths["B"] < paths["A"]
+    from topology.loader import load_topology
+    assert set(costs) == set(load_topology("isp11").link_ids)       # the mock is the isp11 network (14 links)
+    assert all(c < 1 for c in costs.values())                       # a healthy network: nothing down or hot
 
 
 # ---------------------------------------------------------------- graph.py
@@ -149,70 +228,116 @@ def test_dijkstra_rejects_negative_cost():
 
 
 # ------------------------------------------------------------ PathSelector
+SRC, DST = "s1", "s4"
+PA, PB = ["s1", "s2", "s4"], ["s1", "s3", "s4"]
+
+
+def dg(a, b):
+    """Diamond graph where Path A costs `a` and Path B costs `b` in total."""
+    return build_graph({"s1-s2": a / 2, "s2-s4": a / 2, "s1-s3": b / 2, "s3-s4": b / 2})
+
+
 def test_selector_first_reading_picks_cheapest():
-    assert PathSelector().update({"A": 0.9, "B": 0.4}) == "B"
-    assert PathSelector().update({"A": 0.4, "B": 0.4}) == "A"
+    s = PathSelector()
+    assert s.update(dg(0.9, 0.4), SRC, DST).path == PB
+    sel = PathSelector().update(dg(0.4, 0.4), SRC, DST)
+    assert sel.path == PA and sel.initial and not sel.changed and sel.action == "initial"
 
 
 def test_selector_needs_consecutive_confirmations():
     s = PathSelector(margin=0.2, confirmations=3)
-    s.update({"A": 0.2, "B": 0.5})                    # start on A
-    assert s.update({"A": 0.9, "B": 0.4}) == "A"      # 1st reading
-    assert s.update({"A": 0.9, "B": 0.4}) == "A"      # 2nd
-    assert s.update({"A": 0.9, "B": 0.4}) == "B"      # 3rd -> switch
+    s.update(dg(0.2, 0.5), SRC, DST)                                  # start on A
+    assert s.update(dg(0.9, 0.4), SRC, DST).path == PA                # 1st reading
+    assert s.update(dg(0.9, 0.4), SRC, DST).path == PA                # 2nd
+    sel = s.update(dg(0.9, 0.4), SRC, DST)                            # 3rd -> switch
+    assert sel.path == PB and sel.changed and sel.action == "switch" and sel.old_path == PA
     assert s.switches == 1
 
 
 def test_selector_streak_resets_when_condition_breaks():
     s = PathSelector(margin=0.2, confirmations=3)
-    s.update({"A": 0.2, "B": 0.5})
-    s.update({"A": 0.9, "B": 0.4})
-    s.update({"A": 0.9, "B": 0.4})
-    s.update({"A": 0.3, "B": 0.4})                    # spike over: streak reset
-    assert s.update({"A": 0.9, "B": 0.4}) == "A"
+    s.update(dg(0.2, 0.5), SRC, DST)
+    s.update(dg(0.9, 0.4), SRC, DST)
+    s.update(dg(0.9, 0.4), SRC, DST)
+    s.update(dg(0.3, 0.4), SRC, DST)                                  # spike over: streak reset
+    assert s.update(dg(0.9, 0.4), SRC, DST).path == PA
     assert s.switches == 0
 
 
 def test_selector_margin_blocks_small_gains():
     s = PathSelector(margin=0.2, confirmations=1)
-    s.update({"A": 0.5, "B": 0.9})
-    assert s.update({"A": 0.5, "B": 0.45}) == "A"     # only 10% cheaper
-    assert s.update({"A": 0.5, "B": 0.39}) == "B"     # 22% cheaper
+    s.update(dg(0.5, 0.9), SRC, DST)
+    assert s.update(dg(0.5, 0.45), SRC, DST).path == PA               # only 10% cheaper
+    assert s.update(dg(0.5, 0.39), SRC, DST).path == PB               # 22% cheaper
+
+
+def test_selector_reevaluates_the_current_path():
+    """The current path is compared at ITS current cost, not at the cost it had when chosen."""
+    s = PathSelector(margin=0.2, confirmations=1)
+    s.update(dg(0.1, 0.5), SRC, DST)                                  # A is clearly best
+    sel = s.update(dg(0.8, 0.5), SRC, DST)                            # A got expensive, B did not move
+    assert sel.path == PB and sel.old_cost == pytest.approx(0.8)
 
 
 def test_selector_failure_switches_immediately():
     s = PathSelector(margin=0.2, confirmations=5, cooldown=10)
-    s.update({"A": 0.2, "B": 0.5})
-    assert s.update({"A": math.inf, "B": 0.5}) == "B"
+    s.update(dg(0.2, 0.5), SRC, DST)
+    sel = s.update(dg(math.inf, 0.5), SRC, DST)
+    assert sel.path == PB and sel.action == "failover" and sel.changed
     assert s.switches == 1
 
 
 def test_selector_all_paths_down_keeps_current_and_recovers():
     s = PathSelector()
-    s.update({"A": 0.2, "B": 0.5})
-    assert s.update({"A": math.inf, "B": math.inf}) == "A"
-    assert s.update({"A": math.inf, "B": 0.5}) == "B"
+    s.update(dg(0.2, 0.5), SRC, DST)
+    sel = s.update(dg(math.inf, math.inf), SRC, DST)
+    assert sel.path == PA and sel.action == "no_route" and sel.cost == math.inf
+    assert s.update(dg(math.inf, 0.5), SRC, DST).path == PB
 
 
-def test_selector_starts_on_default_when_nothing_usable():
+def test_selector_waits_for_a_first_route():
     s = PathSelector()
-    assert s.update({"A": math.inf, "B": math.inf}) == "A"
-    assert s.update({"A": math.inf, "B": 0.4}) == "B"
+    sel = s.update(dg(math.inf, math.inf), SRC, DST)
+    assert sel.path is None and sel.action == "no_route" and s.current is None
+    sel = s.update(dg(math.inf, 0.4), SRC, DST)
+    assert sel.path == PB and sel.initial
 
 
 def test_selector_cooldown_delays_cost_based_switch():
     s = PathSelector(margin=0.1, confirmations=1, cooldown=3)
-    s.update({"A": 0.9, "B": 0.1})                    # starts on B
-    s.update({"A": 0.1, "B": 0.9})                    # allowed: nothing switched yet
-    assert s.current == "A"
-    for _ in range(3):                                # within cooldown
-        assert s.update({"A": 0.9, "B": 0.1}) == "A"
-    assert s.update({"A": 0.9, "B": 0.1}) == "B"
+    s.update(dg(0.9, 0.1), SRC, DST)                                  # starts on B
+    s.update(dg(0.1, 0.9), SRC, DST)                                  # allowed: nothing switched yet
+    assert s.current == PA
+    for _ in range(3):                                                # within cooldown
+        sel = s.update(dg(0.9, 0.1), SRC, DST)
+        assert sel.path == PA and sel.action == "cooldown"
+    assert s.update(dg(0.9, 0.1), SRC, DST).path == PB
+
+
+def test_selector_cooldown_does_not_delay_failover():
+    s = PathSelector(margin=0.1, confirmations=1, cooldown=100)
+    s.update(dg(0.9, 0.1), SRC, DST)
+    s.update(dg(0.1, 0.9), SRC, DST)                                  # switch to A
+    assert s.update(dg(math.inf, 0.9), SRC, DST).path == PB           # immediate
+
+
+def test_selector_follows_dijkstra_best_when_alternatives_flicker():
+    """Two good alternatives take turns being best; the switch must still happen."""
+    s = PathSelector(margin=0.2, confirmations=3)
+    # three parallel routes s1-sX-s4 with X in 2,3,5
+    def g(a, b, c):
+        return build_graph({"s1-s2": a / 2, "s2-s4": a / 2, "s1-s3": b / 2, "s3-s4": b / 2,
+                            "s1-s5": c / 2, "s4-s5": c / 2})
+    s.update(g(0.2, 0.9, 0.9), SRC, DST)
+    out = [s.update(g(0.9, 0.3, 0.31) if i % 2 else g(0.9, 0.31, 0.3), SRC, DST)
+           for i in range(3)]
+    assert [o.changed for o in out] == [False, False, True]
+    assert s.switches == 1
 
 
 def test_selector_reset_and_validation():
     s = PathSelector()
-    s.update({"A": 0.1, "B": 0.2})
+    s.update(dg(0.1, 0.2), SRC, DST)
     s.reset()
     assert s.current is None and s.switches == 0
     for bad in (dict(margin=1.0), dict(margin=-0.1), dict(confirmations=0), dict(cooldown=-1)):
@@ -223,11 +348,21 @@ def test_selector_reset_and_validation():
 def test_no_flapping_under_noise():
     """Costs jittering around equal values must not cause route changes."""
     s = PathSelector(margin=0.2, confirmations=3)
-    s.update({"A": 0.40, "B": 0.42})
+    s.update(dg(0.40, 0.42), SRC, DST)
     for i in range(50):
         wobble = 0.03 if i % 2 else -0.03
-        s.update({"A": 0.40 + wobble, "B": 0.42 - wobble})
+        s.update(dg(0.40 + wobble, 0.42 - wobble), SRC, DST)
     assert s.switches == 0
+
+
+def test_no_flapping_when_cost_oscillates_across_the_margin_every_reading():
+    """Worst case for hysteresis: the best path alternates EVERY reading by far more
+    than the margin. With 2+ confirmations nothing may ever switch."""
+    s = PathSelector(margin=0.2, confirmations=2)
+    s.update(dg(0.3, 0.9), SRC, DST)
+    for i in range(100):
+        s.update(dg(0.9, 0.3) if i % 2 == 0 else dg(0.3, 0.9), SRC, DST)
+    assert s.switches == 0 and s.current == PA
 
 
 # ------------------------------------------------------------ AdaptiveRouter

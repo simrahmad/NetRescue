@@ -1,179 +1,151 @@
-"""NetRescue dashboard backend (Flask, port 5000).
+"""NetRescue dashboard backend (Flask, port 5000).  OWNER: M4
 
-The browser asks THIS server for data. This server gets the data from:
-  - data/mock_metrics.json   (while USE_MOCK is on, the default), or
-  - the controller REST API on port 8080 (when USE_MOCK=0).
+The browser asks THIS server; this server gets data from one source (dashboard/sources.py):
 
-Run from the repo root:
-    python dashboard/app.py                      # mock data
-    USE_MOCK=0 python dashboard/app.py           # live controller
+    python dashboard/app.py                      # mock data (default): needs nothing else
+    USE_MOCK=replay python dashboard/app.py      # replay of a recorded, SIMULATED run: demo without Mininet
+    USE_MOCK=0 python dashboard/app.py           # live controller (CONTROLLER_URL, default http://localhost:8080)
+
+Routes:  /  /comparison  /api/topology /api/metrics /api/current_route /api/events
+         GET|POST /api/mode  /api/source  /api/results
+Every data route answers 502 {"error": ...} when the source cannot deliver; the page shows it.
 """
-import copy
 import csv
-import json
 import os
-import random
-import statistics
-import time
-from datetime import datetime, timezone
+import sys
 from pathlib import Path
 
-from flask import Flask, abort, jsonify, render_template
+from flask import Flask, jsonify, render_template, request
 
-# Repo root is one folder above dashboard/
 ROOT = Path(__file__).resolve().parent.parent
-MOCK_FILE = ROOT / "data" / "mock_metrics.json"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-USE_MOCK = os.environ.get("USE_MOCK", "1") == "1"
-CONTROLLER_URL = os.environ.get("CONTROLLER_URL", "http://localhost:8080")
-# In mock mode, add small random changes to the metrics so the live charts move,
-# and a new simulated event every 15 seconds so the event log has something to show.
-# Turn both off with MOCK_JITTER=0 to get exactly what is in mock_metrics.json.
-MOCK_JITTER = os.environ.get("MOCK_JITTER", "1") == "1"
-SERVER_START = time.time()
-SIM_EVENT_SECONDS = 15
+from dashboard import sources                                      # noqa: E402
+from experiments import stats                                      # noqa: E402  (pure functions, no scipy needed)
 
-# Experiment results (written by Member 5). If no CSV files exist yet, the
-# comparison page falls back to the sample file next to this script.
 RESULTS_DIR = ROOT / "experiments" / "results"
 SAMPLE_RESULTS = Path(__file__).resolve().parent / "sample_results.csv"
-METRIC_FIELDS = ("recovery_time_s", "packets_lost", "avg_latency_ms",
-                 "throughput_mbps", "route_changes")
-
-# The four things the dashboard needs. They match the keys in
-# mock_metrics.json and the controller endpoints /topology, /metrics, ...
-ENDPOINTS = ("topology", "metrics", "current_route", "events")
-
-app = Flask(__name__)
-
-
-def add_jitter(metrics):
-    """Return a copy of the metrics snapshot with small random changes."""
-    metrics = copy.deepcopy(metrics)
-    metrics["timestamp"] = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    for link in metrics["links"]:
-        link["latency_ms"] = round(max(0.1, link["latency_ms"] * random.uniform(0.9, 1.1)), 1)
-        link["loss_pct"] = round(min(100.0, max(0.0, link["loss_pct"] * random.uniform(0.8, 1.2))), 2)
-        link["util"] = round(min(1.0, max(0.0, link["util"] + random.uniform(-0.03, 0.03))), 2)
-        link["throughput_mbps"] = round(link["util"] * link["capacity_mbps"], 1)
-    return metrics
+DATA_ENDPOINTS = ("topology", "metrics", "current_route", "events")
+METRIC_FIELDS = ("recovery_time_s", "packets_lost", "p95_latency_ms", "avg_latency_ms", "throughput_mbps",
+                 "fairness_jain", "route_changes")
+ROUTER_ORDER = ("hopcount", "ospf_static", "latency_only", "adaptive")
+SCENARIO_ORDER = ("delay", "loss", "bandwidth", "link_fail", "multi_fail")
+# real results, in the order the dashboard prefers them. summary.csv, tests.csv and the like are never read.
+RESULT_FILES = (("results.csv", "full"), ("dry_run.csv", "dry"))
 
 
-# One simulated event of each type, used in turn.
-SIM_EVENTS = (
-    ("congestion", "B", "B", "utilization 0.9 and loss 3.5 percent on s1-s3 (simulated)"),
-    ("link_down", "B", "A", "no probe replies on s3-s4 (simulated)"),
-    ("link_up", "A", "A", "probes recovered on s3-s4 (simulated)"),
-    ("route_change", "A", "B", "path A cost 0.88 is above path B cost 0.41 (simulated)"),
-)
+def read_results(results_dir=RESULTS_DIR, sample_file=SAMPLE_RESULTS):
+    """Return (rows, kind) with kind "full", "dry" or "sample". The two real files are never mixed."""
+    for name, kind in RESULT_FILES:
+        path = Path(results_dir) / name
+        if path.is_file() and path.stat().st_size > 0:
+            return _read_csv(path), kind
+    return _read_csv(sample_file), "sample"
 
 
-def add_simulated_events(events):
-    """Return the mock events plus one fake event per 15 seconds since the server started."""
-    events = copy.deepcopy(events)
-    count = int((time.time() - SERVER_START) // SIM_EVENT_SECONDS)
-    last_id = max((e["id"] for e in events), default=0)
-    for k in range(1, count + 1):
-        kind, from_path, to_path, reason = SIM_EVENTS[(k - 1) % len(SIM_EVENTS)]
-        when = datetime.fromtimestamp(SERVER_START + k * SIM_EVENT_SECONDS, timezone.utc)
-        events.append({
-            "id": last_id + k,
-            "timestamp": when.strftime("%Y-%m-%dT%H:%M:%SZ"),
-            "type": kind,
-            "from_path": from_path,
-            "to_path": to_path,
-            "reason": reason,
-        })
-    return events
-
-
-def load_mock(name):
-    with open(MOCK_FILE, encoding="utf-8") as f:
-        data = json.load(f)[name]
-    if name == "metrics" and MOCK_JITTER:
-        data = add_jitter(data)
-    if name == "events" and MOCK_JITTER:
-        data = add_simulated_events(data)
-    return data
-
-
-def load_live(name):
-    import requests  # only needed in live mode
-
-    resp = requests.get(f"{CONTROLLER_URL}/{name}", timeout=2)
-    resp.raise_for_status()
-    return resp.json()
-
-
-def read_result_rows():
-    """Return (rows, is_sample). Reads every CSV in experiments/results/."""
-    files = sorted(RESULTS_DIR.glob("*.csv")) if RESULTS_DIR.is_dir() else []
-    is_sample = not files
-    if is_sample:
-        files = [SAMPLE_RESULTS]
-    rows = []
-    for path in files:
-        with open(path, newline="", encoding="utf-8") as f:
-            rows.extend(csv.DictReader(f))
-    return rows, is_sample
+def _read_csv(path):
+    with open(path, newline="", encoding="utf-8") as fh:
+        rows = list(csv.DictReader(fh))
+    for r in rows:                                           # week-1 files used `mode` and the name "baseline"
+        if "router" not in r and "mode" in r:
+            r["router"] = sources.ALIASES.get(r["mode"], r["mode"])
+    return rows
 
 
 def summarize(rows):
-    """Group runs by (scenario, mode) and compute mean and standard deviation."""
+    """[{scenario, router, n, censored, <metric>: {mean, sd, ci_low, ci_high, n}}] for every group present."""
     groups = {}
-    for row in rows:
-        scenario, mode = row.get("scenario"), row.get("mode")
-        if scenario and mode:
-            groups.setdefault((scenario, mode), []).append(row)
-
-    summary = []
-    for (scenario, mode), items in groups.items():
-        entry = {"scenario": scenario, "mode": mode, "n": len(items)}
+    for r in rows:
+        if r.get("scenario") and r.get("router"):
+            groups.setdefault((r["scenario"], r["router"]), []).append(r)
+    out = []
+    for scenario, router in sorted(groups, key=lambda k: (_rank(k[0], SCENARIO_ORDER), _rank(k[1], ROUTER_ORDER))):
+        items = groups[(scenario, router)]
+        entry = {"scenario": scenario, "router": router, "n": len(items), "censored": None}
         for field in METRIC_FIELDS:
             values = []
             for item in items:
                 try:
-                    values.append(float(item[field]))
+                    v = item[field]
+                    values.append(float(v)) if v not in (None, "") else None
                 except (KeyError, TypeError, ValueError):
-                    pass  # skip empty or broken cells
+                    pass                                      # empty or broken cell
             if values:
-                sd = statistics.stdev(values) if len(values) > 1 else 0.0
-                entry[field] = {"mean": round(statistics.mean(values), 3), "sd": round(sd, 3)}
+                mean, sd, lo, hi = stats.ci95(values)
+                entry[field] = {"mean": round(mean, 3), "sd": round(sd, 3), "ci_low": round(lo, 3),
+                                "ci_high": round(hi, 3), "n": len(values)}
             else:
-                entry[field] = {"mean": None, "sd": None}
-        summary.append(entry)
-    return summary
+                entry[field] = {"mean": None, "sd": None, "ci_low": None, "ci_high": None, "n": 0}
+        if any("recovered" in i for i in items):
+            entry["censored"] = sum(1 for i in items if i.get("recovered") in ("0", 0, "0.0"))
+        out.append(entry)
+    return out
 
 
-@app.route("/")
-def index():
-    return render_template("index.html", use_mock=USE_MOCK)
+def _rank(value, order):
+    return order.index(value) if value in order else len(order)
 
 
-@app.route("/comparison")
-def comparison():
-    return render_template("comparison.html")
+def create_app(source=None, results_dir=RESULTS_DIR, sample_file=SAMPLE_RESULTS):
+    app = Flask(__name__)
+    if source is None:
+        source = sources.make_source(os.environ.get("USE_MOCK", "1"), ROOT,
+                                     os.environ.get("CONTROLLER_URL", "http://localhost:8080"),
+                                     jitter=os.environ.get("MOCK_JITTER", "1") == "1")
+    app.config["SOURCE"] = source
 
+    def err(message, code=502):
+        return jsonify({"error": str(message)}), code
 
-@app.route("/api/results")
-def api_results():
-    try:
-        rows, is_sample = read_result_rows()
-        return jsonify({"sample": is_sample, "summary": summarize(rows)})
-    except Exception as err:  # missing sample file, bad CSV
-        return jsonify({"error": str(err)}), 500
+    @app.route("/")
+    def index():
+        return render_template("index.html", source=source)
 
+    @app.route("/comparison")
+    def comparison():
+        return render_template("comparison.html")
 
-@app.route("/api/<name>")
-def api(name):
-    if name not in ENDPOINTS:
-        abort(404)
-    try:
-        data = load_mock(name) if USE_MOCK else load_live(name)
-    except Exception as err:  # controller down, file missing, bad JSON
-        return jsonify({"error": str(err)}), 502
-    return jsonify(data)
+    @app.route("/api/source")
+    def api_source():
+        info = {"kind": source.kind, "label": source.label, "simulated": source.simulated,
+                "modes": list(sources.MODES)}
+        if source.kind == "replay":
+            info.update(source.position(), note=source.note)
+        return jsonify(info)
+
+    @app.route("/api/mode", methods=["GET", "POST"])
+    def api_mode():
+        try:
+            if request.method == "GET":
+                return jsonify(source.get_mode())
+            body = request.get_json(silent=True)
+            if not isinstance(body, dict) or not isinstance(body.get("mode"), str):
+                return err('body must be {"mode": "<router>"}', 400)
+            return jsonify(source.set_mode(body["mode"], body.get("params")))
+        except sources.SourceError as exc:
+            text = str(exc)
+            return err(text, 400 if text.startswith("unknown router") else 502)
+
+    @app.route("/api/results")
+    def api_results():
+        try:
+            rows, kind = read_results(results_dir, sample_file)
+        except (OSError, csv.Error, UnicodeDecodeError) as exc:
+            return err("cannot read results: %s" % exc, 500)
+        return jsonify({"kind": kind, "sample": kind == "sample", "runs": len(rows), "summary": summarize(rows)})
+
+    @app.route("/api/<name>")
+    def api(name):
+        if name not in DATA_ENDPOINTS:
+            return err("unknown endpoint", 404)
+        try:
+            return jsonify(getattr(source, name)())
+        except sources.SourceError as exc:
+            return err(exc)
+
+    return app
 
 
 if __name__ == "__main__":
-    app.run(host="127.0.0.1", port=5000, debug=True)
+    create_app().run(host="127.0.0.1", port=5000, debug=False)

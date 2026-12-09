@@ -1,122 +1,124 @@
-// Baseline vs adaptive comparison page.
-// Asks Flask for /api/results (already averaged per scenario and mode) and draws it.
+// Comparison page: four routers per scenario, mean with 95 % confidence-interval whiskers.
+// /api/results delivers the summary (computed in Python); lib.js shapes it for Chart.js.
+"use strict";
 
-const SCENARIO_ORDER = ["delay", "loss", "bandwidth", "link_fail"];
-const MODE_ORDER = ["baseline", "adaptive"];
-const MODE_COLOR = { baseline: "#6b7c85", adaptive: "#1b5fd6" };
-
+const SCENARIO_ORDER = ["delay", "loss", "bandwidth", "link_fail", "multi_fail"];
+const ROUTER_ORDER = ["hopcount", "ospf_static", "latency_only", "adaptive"];
+const ROUTER_COLOR = { hopcount: "#999999", ospf_static: "#0072B2", latency_only: "#E69F00", adaptive: "#D55E00" };
 const METRICS = [
   { key: "recovery_time_s", canvas: "recovery-chart", unit: "s" },
   { key: "packets_lost", canvas: "lost-chart", unit: "packets" },
-  { key: "avg_latency_ms", canvas: "latency-chart", unit: "ms" },
+  { key: "p95_latency_ms", canvas: "p95-chart", unit: "ms" },
   { key: "throughput_mbps", canvas: "throughput-chart", unit: "Mbps" },
+  { key: "route_changes", canvas: "changes-chart", unit: "changes" },
+  { key: "fairness_jain", canvas: "fairness-chart", unit: "" },
 ];
-
 const charts = {};
+const $ = (id) => document.getElementById(id);
 
-function sortScenarios(list) {
-  const rank = (s) => {
-    const i = SCENARIO_ORDER.indexOf(s);
-    return i === -1 ? SCENARIO_ORDER.length : i;
-  };
-  return list.slice().sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
-}
+// Draws the CI whiskers on top of the bars (small inline plugin, no extra library).
+const whiskers = {
+  id: "whiskers",
+  afterDatasetsDraw(chart) {
+    const { ctx } = chart;
+    chart.data.datasets.forEach((ds, di) => {
+      if (!chart.isDatasetVisible(di)) return;
+      const meta = chart.getDatasetMeta(di);
+      meta.data.forEach((bar, i) => {
+        const lo = ds.low && ds.low[i], hi = ds.high && ds.high[i];
+        if (!NR.isNum(lo) || !NR.isNum(hi) || (ds.n && ds.n[i] < 2)) return;
+        const y = chart.scales.y, x = bar.x;
+        ctx.save();
+        ctx.strokeStyle = "#222"; ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.moveTo(x, y.getPixelForValue(lo)); ctx.lineTo(x, y.getPixelForValue(hi));
+        ctx.moveTo(x - 3, y.getPixelForValue(lo)); ctx.lineTo(x + 3, y.getPixelForValue(lo));
+        ctx.moveTo(x - 3, y.getPixelForValue(hi)); ctx.lineTo(x + 3, y.getPixelForValue(hi));
+        ctx.stroke(); ctx.restore();
+      });
+    });
+  },
+};
 
-function findEntry(summary, scenario, mode) {
-  return summary.find((e) => e.scenario === scenario && e.mode === mode);
-}
-
-function drawChart(metric, scenarios, summary) {
+function drawChart(metric, scenarios, routers, summary) {
   if (charts[metric.key]) charts[metric.key].destroy();
-
-  const datasets = MODE_ORDER.map((mode) => {
-    const entries = scenarios.map((s) => findEntry(summary, s, mode));
-    return {
-      label: mode,
-      data: entries.map((e) => (e ? e[metric.key].mean : null)),
-      sd: entries.map((e) => (e ? e[metric.key].sd : null)),
-      backgroundColor: MODE_COLOR[mode],
-    };
-  });
-
-  charts[metric.key] = new Chart(document.getElementById(metric.canvas), {
+  const bd = NR.barData(summary, metric.key, scenarios, routers);
+  bd.datasets.forEach((d) => { d.backgroundColor = ROUTER_COLOR[d.label] || "#888"; });
+  charts[metric.key] = new Chart($(metric.canvas), {
     type: "bar",
-    data: { labels: scenarios, datasets },
+    data: bd,
+    plugins: [whiskers],
     options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: false,
+      responsive: true, maintainAspectRatio: false, animation: false,
       plugins: {
         legend: { position: "bottom" },
-        tooltip: {
-          callbacks: {
-            label: (ctx) => {
-              const sd = ctx.dataset.sd[ctx.dataIndex];
-              const value = ctx.parsed.y;
-              const spread = sd === null ? "" : ` ± ${sd.toFixed(1)}`;
-              return `${ctx.dataset.label}: ${value}${spread} ${metric.unit}`;
-            },
-          },
-        },
+        tooltip: { callbacks: { label: (ctx) => {
+          const d = ctx.dataset, i = ctx.dataIndex;
+          const ci = NR.isNum(d.low[i]) && d.n[i] > 1 ? `, 95% CI [${d.low[i].toFixed(2)}, ${d.high[i].toFixed(2)}]` : "";
+          return `${d.label}: ${NR.num(ctx.parsed.y, 2)} ${metric.unit} (n=${d.n[i]}${ci})`;
+        } } },
       },
-      scales: { y: { beginAtZero: true, title: { display: true, text: metric.unit } } },
+      scales: { y: { beginAtZero: true, title: { display: !!metric.unit, text: metric.unit } } },
     },
   });
 }
 
-function fmt(stat) {
-  if (!stat || stat.mean === null) return "n/a";
-  return `${stat.mean.toFixed(1)} ± ${stat.sd.toFixed(1)}`;
+function cellText(entry, key, digits) {
+  const c = entry && entry[key];
+  if (!c || !NR.isNum(c.mean)) return "n/a";
+  const ci = c.n > 1 && NR.isNum(c.ci_low) ? ` [${c.ci_low.toFixed(digits)}, ${c.ci_high.toFixed(digits)}]` : "";
+  return `${c.mean.toFixed(digits)}${ci}`;
 }
 
-function cell(text, className) {
-  const td = document.createElement("td");
-  td.textContent = text;
-  if (className) td.className = className;
-  return td;
-}
-
-function drawTable(scenarios, summary) {
-  const body = document.getElementById("result-rows");
+function drawTable(summary) {
+  const body = $("result-rows");
   body.replaceChildren();
-  for (const scenario of scenarios) {
-    for (const mode of MODE_ORDER) {
-      const e = findEntry(summary, scenario, mode);
-      if (!e) continue;
-      const tr = document.createElement("tr");
-      tr.append(
-        cell(scenario), cell(mode, `mode-${mode}`), cell(String(e.n)),
-        cell(fmt(e.recovery_time_s)), cell(fmt(e.packets_lost)),
-        cell(fmt(e.avg_latency_ms)), cell(fmt(e.throughput_mbps)),
-        cell(fmt(e.route_changes)),
-      );
-      body.appendChild(tr);
-    }
+  let censored = 0;
+  for (const e of summary) {
+    const tr = document.createElement("tr");
+    const td = (t, cls) => { const c = document.createElement("td"); c.textContent = t; if (cls) c.className = cls; tr.appendChild(c); };
+    td(e.scenario);
+    td(e.router, "mode-" + e.router);
+    td(String(e.n), "num");
+    td(cellText(e, "recovery_time_s", 1) + (e.censored ? ` *${e.censored}` : ""), "num");
+    td(cellText(e, "packets_lost", 0), "num");
+    td(cellText(e, "p95_latency_ms", 1), "num");
+    td(cellText(e, "throughput_mbps", 2), "num");
+    td(cellText(e, "route_changes", 1), "num");
+    body.appendChild(tr);
+    censored += e.censored || 0;
   }
+  $("censor-note").textContent = censored
+    ? `* number of runs in which F1 did not recover before the fault was cleared; their recovery time is cut off at the fault duration (a lower bound, see experiments/PROTOCOL.md).`
+    : "";
 }
 
 async function load() {
-  const status = document.getElementById("status");
+  const status = $("status"), err = $("error-banner");
+  status.textContent = "Loading results...";
+  err.hidden = true;
+  let data;
   try {
-    const res = await fetch("/api/results");
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (data.error) throw new Error(data.error);
-
-    document.getElementById("sample-banner").hidden = !data.sample;
-
-    if (data.summary.length === 0) {
-      status.textContent = "No results found in the CSV files yet.";
-      return;
-    }
-    const scenarios = sortScenarios([...new Set(data.summary.map((e) => e.scenario))]);
-    METRICS.forEach((m) => drawChart(m, scenarios, data.summary));
-    drawTable(scenarios, data.summary);
-    status.textContent = `Loaded ${new Date().toLocaleTimeString()}`;
-  } catch (err) {
-    status.textContent = `Cannot load results: ${err.message}`;
+    const res = await fetch("/api/results", { signal: AbortSignal.timeout(8000) });
+    data = await res.json();
+    if (!res.ok) throw new Error(data.error || `HTTP ${res.status}`);
+  } catch (e) {
+    err.textContent = `Could not load results: ${e.message}`;
+    err.hidden = false;
+    status.textContent = "Error";
+    return;
   }
+  $("sample-banner").hidden = data.kind !== "sample";
+  $("dry-banner").hidden = data.kind !== "dry";
+  const summary = data.summary || [];
+  $("empty").hidden = summary.length > 0;
+  $("charts").hidden = summary.length === 0;
+  status.textContent = summary.length ? `${data.runs} runs (${data.kind === "sample" ? "SAMPLE DATA" : data.kind === "dry" ? "dry run" : "full study"})` : "No results";
+  if (!summary.length) { drawTable([]); return; }
+  const scenarios = NR.present(summary, "scenario", SCENARIO_ORDER), routers = NR.present(summary, "router", ROUTER_ORDER);
+  METRICS.forEach((m) => drawChart(m, scenarios, routers, summary));
+  drawTable(summary);
 }
 
-document.getElementById("reload").addEventListener("click", load);
+$("reload").addEventListener("click", load);
 load();

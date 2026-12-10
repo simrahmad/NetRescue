@@ -1,0 +1,19 @@
+# Dashboard
+
+Owner: M4 (draft prepared from the implemented code). Code: `dashboard/`, `data/mock_metrics.json`, `data/demo_run.json`. Screenshots: `docs/report/figures/dashboard_*.png` (taken from the mock and replay sources, so they show simulated data; replace them with live screenshots after the VM run, `TODO(VM)`).
+
+## 1. Purpose and views
+
+The dashboard answers three questions of an operator: what does the network look like now, why did the router choose this path, and how do the routers compare. A Flask server (port 5000) gives the browser one JSON interface and hides the data source behind three interchangeable sources: **mock** (a static file with jitter and a simulated reroute), **replay** (`USE_MOCK=replay`: a recorded, simulated 90 s link-failure run, so the demo cannot fail because of the VM), and **live** (`USE_MOCK=0`: the controller REST API). The header always shows which source is active, and mock and replay data carry a "simulated" banner.
+
+**Live page.** The map is drawn from the `pos` field of the topology file, scaled to the window, with city names; line colour is utilization (green below 50 %, amber to 80 %, red above, the 80 % being the monitor's congestion threshold), line width is capacity, and a down link is dashed grey. The active path of every flow (F1, F2, F3) is drawn in its own colour; flows that share a link run side by side, and a flow whose path changed pulses for a few seconds and appears in the event log. A router selector (`hopcount`, `ospf_static`, `latency_only`, `adaptive`) posts to `/mode`; the controller resets its routing state on every selection. The cost panel shows, for the selected flow, one stacked bar per link of its path with the three weighted terms of the cost model (latency, loss, utilization), so the sum of the bars is the path cost the router minimises; for the static routers it states that the bars are informational. Line charts show latency, loss and throughput of the links of the selected path.
+
+**Comparison page.** Grouped bars per scenario for the four routers, with 95 % confidence-interval whiskers (t distribution), for recovery time, packets lost, p95 latency, throughput, route changes and fairness, plus a table with the same intervals. It reads `experiments/results/results.csv` (or `dry_run.csv`, labelled as a dry run with no intervals); when neither exists it shows the made-up `dashboard/sample_results.csv` under a red **SAMPLE DATA** banner. Runs in which F1 never recovered are counted and footnoted, because their recovery time is a lower bound.
+
+## 2. Robustness
+
+Every data route answers with a message instead of failing; the page shows a banner, keeps the last data on screen and marks it stale, and retries every second. Empty states exist for the event log, the metrics table, the cost panel and the comparison page (header-only CSV). The Chart.js library is vendored (no internet needed). `tests/test_dashboard.py` and `tests/test_dashboard_js.py` cover the sources, routes, summary statistics and the pure JavaScript (layout, colours, overlay offsets, route-change detection, chart data). Verified in headless Chrome at 1440 and 900 px width: no console errors with the mock source, the replay source, a stopped controller and an empty CSV.
+
+## 3. Honest limits
+
+The mock and replay values are simulated (constant flow rates, made-up latency noise); only routes, costs and events come from the real controller code. The replay ignores the router selector (it only changes the label). The cost terms for `hopcount` and `ospf_static` are what the adaptive model would charge, not what those routers use. The map layout comes from hand-set coordinates in the topology file, not from geography. Live behaviour (polling against the real controller on the VM) is untested until the integration slot, `TODO(VM)`.

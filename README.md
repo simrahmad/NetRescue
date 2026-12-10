@@ -13,9 +13,9 @@ NetRescue is a software-defined networking project. A Mininet network (an 11-swi
 |---|---|---|
 | Simrah Ahmad (Lead) | Controller, REST API, integration, repository health | `controller/`, `topology/loader.py`, root files, `docs/` |
 | Zainab Fatima (Lead) | Routing algorithms, scenarios, report | `routing/`, `topology/scenarios/`, `data/topologies/`, `docs/report/` |
-| M3 (GitHub: b1lquees; add full name) | Monitoring | `monitoring/`, `tests/test_monitoring.py` |
-| M4 (GitHub: Zainab Saghir; add full name) | Dashboard | `dashboard/`, `data/mock_metrics.json`, `data/demo_run.json`, `tests/test_dashboard*.py`, `tests/js/` |
-| M5 (add name) | Experiments and evaluation | `experiments/`, `topology/isp_topo.py`, `tests/test_experiments.py`, `tests/test_isp_topo.py` |
+| M3 (GitHub: b1lquees; Name: Bilquees) | Monitoring | `monitoring/`, `tests/test_monitoring.py` |
+| M4 (GitHub: Zainab Saghir; | Dashboard | `dashboard/`, `data/mock_metrics.json`, `data/demo_run.json`, `tests/test_dashboard*.py`, `tests/js/` |
+| M5 Aima Naqvi | Experiments and evaluation | `experiments/`, `topology/isp_topo.py`, `tests/test_experiments.py`, `tests/test_isp_topo.py` |
 
 ## Repository layout
 

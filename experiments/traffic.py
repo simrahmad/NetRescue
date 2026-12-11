@@ -51,6 +51,12 @@ class TrafficRun:
     def start(self):
         """Start servers, then the three clients and pings. Returns t0 (epoch)."""
         os.makedirs(self.dir, exist_ok=True)
+        for f in self.flows:                       # logs append, so clear leftovers of earlier attempts
+            for kind in ("iperf.json", "ping.txt", "server.log"):
+                try:
+                    os.remove(self._path(f, kind))
+                except OSError:
+                    pass
         for i, f in enumerate(self.flows):
             self._background_cmd(f.dst, "iperf3 -s -p %d -1 --logfile %s" % (PORT_BASE + i, self._path(f, "server.log")))
         if self.background:
@@ -87,7 +93,7 @@ class TrafficRun:
         self.pids = []
 
     # ------------------------------------------------------------------ results
-    def wait_finished(self, extra_s=3.0):
+    def wait_finished(self, extra_s=8.0):
         """Sleep until the clients are due to finish (duration plus a little)."""
         remaining = self.t0 + self.duration_s + extra_s - self.clock()
         if remaining > 0:

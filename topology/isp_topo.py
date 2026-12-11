@@ -67,6 +67,7 @@ def build_net(topo=None, controller_ip="127.0.0.1", controller_port=6653):
         if link["delay"]:
             params["delay"] = link["delay"]
         kwargs = dict(params)
+        kwargs["max_queue_size"] = 50      # avoid bufferbloat: about 60 ms of queue at 10 Mbit
         if link["port_a"] is not None:
             kwargs["port1"] = link["port_a"]
         kwargs["port2"] = link["port_b"]

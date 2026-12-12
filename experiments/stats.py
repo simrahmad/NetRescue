@@ -177,6 +177,9 @@ def tests(rows):
     return out
 
 
+LOWER_IS_BETTER["ping_recovery_s"] = True
+
+
 def _better(metric, diff):
     if diff == 0:
         return "same"

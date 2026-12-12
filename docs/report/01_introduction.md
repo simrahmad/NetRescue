@@ -61,8 +61,8 @@ a double failure.
    caught by the tests.
 3. **Per-link measurement.** DSCP-marked probes pinned to one link each, so alternative paths are
    measured before traffic needs them.
-4. **A controlled comparison** of four routers under five faults, with a pre-registered protocol
-   (`experiments/PROTOCOL.md`), randomised run order, confidence intervals and effect sizes.
+4. **A controlled comparison** of four routers under five faults, with a written protocol
+   (`experiments/PROTOCOL.md`; deviations are listed in `08_experiments_and_results.md`), randomised run order, confidence intervals and effect sizes.
 5. **A reproducible system**: one topology file drives every component, more than 370 tests run
    without Mininet on every pull request, and the experiment runner resumes after a crash.
 

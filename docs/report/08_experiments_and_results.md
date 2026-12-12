@@ -1,12 +1,12 @@
 # Experimental setup and results
 
-Owner: M5 (chapter skeleton prepared from the implemented pipeline). Code: `experiments/`, `topology/isp_topo.py`. **No measured results exist yet**: every `RESULT` marker below is filled from `experiments/results/summary.md` after the full run (Sat 12 Dec). Do not use `dashboard/sample_results.csv`: it is made up.
+Owner: M5 (chapter skeleton prepared from the implemented pipeline). Code: `experiments/`, `topology/isp_topo.py`. Results are from `experiments/results/results.csv`. Do not use `dashboard/sample_results.csv`: it is made up.
 
 ## 1. Setup
 
 **Network.** isp11: 11 OpenFlow 1.3 switches (OVS), 11 hosts, 14 core links of 10 or 20 Mbit/s and 2 to 12 ms delay, built from `data/topologies/isp11.json` with explicit port numbers (`topology/isp_topo.py`, `TCLink` with bandwidth and delay). **Flows.** Three TCP flows (iperf3) run at the same time: F1 h1 to h11, F2 h3 to h10 (control: its path does not use s4-s5), F3 h2 to h8; on the starting paths F1 and F3 both cross s4-s5. One continuous ping (every 0.2 s) runs beside each flow. **Routers.** `hopcount` (fewest hops), `ospf_static` (Dijkstra with static capacity-based weights, the fair baseline), `latency_only` (live latency only), `adaptive` (latency, loss and utilization, with hysteresis: margin 20 %, 3 confirmations). **Scenarios**, all on s4-s5 at t = 15 s and cleared at t = 75 s: `delay` (+100 ms), `loss` (5 %), `bandwidth` (2 Mbit/s), `link_fail`, `multi_fail` (s4-s5 and s5-s7).
 
-**Run timeline.** 90 s per run: 0 to 15 s warm-up, 15 to 75 s impairment window, 75 to 90 s recovery. Before each run the controller is reset with `POST /mode`, so no state leaks between runs; afterwards `clear_all.sh` and a 10 s settle. 4 routers x 5 scenarios x 5 repeats = 100 runs (200 if 10 repeats fit), in a seeded random order (seed 2026) so no router is systematically run first or at the same time of day; the runner resumes after a crash and writes one CSV row per run. Full protocol: `experiments/PROTOCOL.md`.
+**Run timeline.** 90 s per run: 0 to 15 s warm-up, 15 to 75 s impairment window, 75 to 90 s recovery. Before each run the controller is reset with `POST /mode`, so no state leaks between runs; afterwards `clear_all.sh` and a 10 s settle. 4 routers x 5 scenarios x 5 repeats = 100 runs, in a seeded random order (seed 2026) so no router is systematically run first or at the same time of day; the runner resumes after a crash and writes one CSV row per run. Full protocol: `experiments/PROTOCOL.md`.
 
 ## 2. Metrics
 
@@ -21,23 +21,36 @@ Mean, sample standard deviation and a 95 % confidence interval from the t distri
 
 ## 4. Results
 
-RESULT Table 1: recovery time (mean, sd, 95 % CI, p vs `ospf_static` and `hopcount`) per scenario and router: `summary.md`, section `recovery_time_s`. Figure: `bars_recovery_time_s.png`.
+All numbers are from `experiments/results/results.csv` (100 runs, n = 5 per cell). Full tables: `experiments/results/summary.md`. Figures: `bars_recovery_time_s.png`, `bars_packets_lost.png`, `bars_p95_latency_ms.png`, `bars_throughput_mbps.png`, `bars_fairness_jain.png`, `bars_route_changes.png`, `bars_ping_recovery_s.png`, `latency_box.png`, `reroute_series.png`.
 
-RESULT Table 2: packets lost, p95 latency, throughput (same layout). Figures: `bars_packets_lost.png`, `bars_p95_latency_ms.png`, `bars_throughput_mbps.png`.
+**Throughput-based recovery was not usable.** The 80 % threshold was reached in almost no run (censored at 60 s in 3 to 5 of 5 runs in most cells). After a failure, F1 shares a 10 Mbit/s detour with the other flows and gets about 3 Mbit/s, below the threshold for every router. We report it but do not rank routers with it. We added **ping recovery**: the time from the event until 10 consecutive F1 pings are answered after the first loss (0 if no ping is lost).
 
-RESULT Figure: one `link_fail` run of `adaptive` with the event, the clear time, the 80 % threshold and F1's recovery: `reroute_series.png`. Figure: per-ping latency in the window, `latency_box.png`. Fairness and route changes: `bars_fairness_jain.png`, `bars_route_changes.png`.
+**Hard failures (`link_fail`, `multi_fail`).** `hopcount` never reroutes and loses 588.8 and 589.0 pings on average, with ping recovery of about 60 s (the whole window). The other three routers lose 10.8 to 19.8 pings (p < 0.001 against hopcount) and recover in 0.8 to 2.6 s on `link_fail`. Adaptive has the lowest mean loss on `link_fail` (10.8 vs 19.0 for `ospf_static`) and the fastest ping recovery (0.76 vs 2.01 s), but neither difference is significant (Holm p = 1.0 and 0.77). On `multi_fail`, one adaptive run needed 33 s, giving a mean of 8.18 s (sd 14.0); we keep it.
 
-## 5. Discussion (to be written from the results)
+**Degradations (`delay`, `loss`).** In `delay`, packet loss (4.6 to 5.4) and mean latency (138 to 142 ms) are the same for all routers. In `loss`, `latency_only` has the lowest mean latency (57.5 ms vs 72.8 for `ospf_static`, p < 0.001); adaptive does not differ significantly from `ospf_static` (84.5 ms, p = 0.135). Adaptive improves fairness (Jain 0.82 vs 0.52).
 
-Write one paragraph per scenario and answer, for each, which router is best, by how much (effect size and interval), and why. The honest cases to examine, whatever the data say:
+**Congestion (`bandwidth`).** Both load-aware routers cut mean latency (adaptive 248 ms, `latency_only` 238 ms, `ospf_static` 336 ms; p < 0.001) and raise fairness (0.91 and 0.84 vs 0.48). Their aggregate throughput is lower (6.96 and 8.09 vs 11.6 Mbit/s).
 
-1. **Static routers cannot recover.** `hopcount` and `ospf_static` keep a dead or throttled link on their path until the fault is cleared, so their recovery time is censored at 60 s for `link_fail`, and the interesting comparison is adaptive against `latency_only`. State the number of censored runs.
-2. **Where adaptive and `latency_only` tie.** A delay fault is visible in latency alone, so the loss and utilization terms should add nothing there. If the data confirm it, say so: the extra terms are justified only by the loss and bandwidth scenarios.
-3. **Hysteresis delay.** `adaptive` waits for 3 confirmations at a 1.5 s monitoring interval (about 4.5 s) before leaving a degraded path, but leaves a down link at once. Compare its recovery time for `delay` and `loss` (degradation) with `link_fail` (hard failure).
-4. **Probe overhead and noise.** The monitor's loss estimate has a 10-point resolution per reading (`06_monitoring.md`), so the loss scenario may show late or unstable decisions. Report the number of route changes.
-5. **Oscillation.** The utilization term depends on the traffic the router itself moves; the bandwidth scenario can make flows swap links. Look at `route_changes` and the reroute time series.
-6. **Throughput and fairness.** A router that moves F1 and F3 onto the same alternative link can recover quickly and still lower the aggregate rate or fairness. Report it if it happens.
+**Route changes.** Adaptive makes 28.2 (`delay`), 26.8 (`loss`) and 34.6 (`bandwidth`) route changes per run, against 0 for the static routers and 4.4, 8.4 and 26.4 for `latency_only`.
+
+**Adaptive vs `latency_only`** (extra analysis after the main tests: 35 comparisons, Welch's t-test with Holm correction). Adaptive is never significantly better. It is significantly worse for p95 latency in `delay` (168.9 vs 157.0 ms, p = 0.031) and for mean and p95 latency in `loss` (84.5 vs 57.5 ms, p = 0.022; 153.1 vs 104.8 ms, p = 0.008).
+
+## 5. Discussion
+
+1. **Hard failures.** Reactive routing is decisive. `hopcount` never recovers. `ospf_static` also reroutes on a hard failure (4 route changes per run), so the useful comparison is among the reactive routers, and there the differences are not significant at n = 5.
+2. **Do the extra cost terms help?** The data do not show a benefit of loss and utilization over latency alone. In `loss` they raise fairness (Holm p = 0.055, not significant) but worsen latency.
+3. **Hysteresis.** Adaptive leaves a down link at once and its ping recovery on `link_fail` is about 1 s. We did not measure the hysteresis delay for `delay` and `loss`, because ping recovery does not measure an outage there.
+4. **Oscillation (hypothesis, not tested).** The utilization term depends on the traffic the router moves. The 27 to 35 route changes per run fit this, but we did not isolate the cause.
+5. **Throughput and fairness.** Load-aware routing trades aggregate throughput for lower latency and fairer sharing.
 
 ## 6. Threats to validity
 
-Mininet is an emulator on one machine: scheduling jitter, no hardware queues. Impairments are one-directional (s4 to s5) while the reverse path stays healthy. One topology, one fault location, three flows and 5 repeats limit generality. Results depend on the cost weights (0.4, 0.4, 0.2), the hysteresis settings and the monitoring interval; the sensitivity sweep in `04_evaluation_of_routing.md` was run on synthetic traces, not on Mininet. Recovery time has a 1 s resolution and uses F1 only. The ping and iperf3 traffic are separate flows through the same links, so ICMP latency can differ from TCP delay.
+Mininet is an emulator on one machine: scheduling jitter, no hardware queues. Impairments are one-directional (s4 to s5) while the reverse path stays healthy. One topology, one fault location, three flows and 5 repeats limit generality. Results depend on the cost weights (0.4, 0.4, 0.2), the hysteresis settings and the monitoring interval; the sensitivity sweep in `04_evaluation_of_routing.md` was run on synthetic traces, not on Mininet. Recovery time has a 1 s resolution and uses F1 only. The ping and iperf3 traffic are separate flows through the same links, so ICMP latency can differ from TCP delay. Hopcount's low mean latency in the failure scenarios counts only answered pings, because most of its pings get no reply.
+
+## 7. Deviations from the protocol
+
+1. Link queues were set to 50 packets after the first dry run, because the default 1000-packet queues gave about 1.7 s latency for every router (`dry_run_bufferbloat.csv`).
+2. Throughput recovery was unreachable, so ping recovery was added.
+3. Two earlier full runs were discarded because duplicate controller and monitor processes contaminated them (hopcount showed route changes). The final 100 runs used one controller and one monitor, checked before the run.
+4. iperf3 logs appended across retries, so the runner now deletes old logs at the start of each run.
+5. The adaptive vs `latency_only` comparison was added after the main tests.

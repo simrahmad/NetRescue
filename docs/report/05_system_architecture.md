@@ -47,7 +47,7 @@ The full contract is `docs/api_contract.md`. The API is served by Ryu's built-in
 
 The loader, the rule generation, the controller core, the Ryu application (against a fake Ryu) and the API handlers are covered by unit tests that run without Mininet or Ryu; they run on every pull request in CI. Deliberately broken versions of the code (mutation testing) were used to check that the tests detect errors such as sending all rules instead of the changed ones, wrong port numbers, wrong priority, and a switch that is not wiped on connect.
 
-TODO(VM): replace this paragraph with the integration results: the isp11 network comes up, the controller installs routes for all three flows, `pingall` succeeds, a route change for one flow does not interrupt the other flows (`ping` and `iperf3` during a fault), and `POST /mode` switches routers. Add the measured rule-installation delay if M5's runs provide it.
+On the project VM the isp11 network came up with all 11 switches connected to the controller, which installed the default and route rules on each. A ping from h1 to h11 had 0 % loss and a round-trip time of about 56 ms. After link s4-s5 was taken down, the monitor marked it down, the controller logged route changes for flows F1 and F3 and installed new rules, and the same ping still had 0 % loss at about 82 ms (the longer detour). When the link was restored, the round-trip time returned to about 56 ms. `POST /mode` switched the router between experiment runs (the controller log shows `mode set to ospf_static` and `mode set to hopcount`). The rule-installation delay was not measured.
 
 ## 6. Limitations
 

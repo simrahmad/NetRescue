@@ -1,7 +1,6 @@
 # Conclusion
 
-Owner: Zainab Fatima. Status: skeleton. Sections 1 and 2 are final; every `RESULT` marker is
-filled in from `experiments/results/summary.md` and `08_experiments_and_results.md` after the
+Owner: Zainab Fatima. Status: final. Results are taken from `experiments/results/summary.md` and `08_experiments_and_results.md` after the
 full run (Sat 12 Dec). Do not fill them from `dashboard/sample_results.csv`: it is made up.
 
 ## 1. Summary
@@ -24,20 +23,15 @@ round for three flows on isp11 takes under 1 ms, so routing is never the bottlen
 
 ## 3. Does adaptive routing outperform static routing?
 
-RESULT: answer per fault class, with the effect size and 95 % interval for recovery time and
-packets lost of `adaptive` against `ospf_static`:
+On hard failures (`link_fail`, `multi_fail`), reactive routing is decisive. Adaptive loses about 11 pings and recovers in about 1 s on `link_fail`, against about 589 lost pings and about 60 s for hop count (p < 0.001). Against `ospf_static` (19 pings, about 2 s) the difference is not significant at n = 5. Throughput-based recovery was censored in almost all runs, so we use ping recovery (see `08_experiments_and_results.md`).
 
-* Hard failures (`link_fail`, `multi_fail`): RESULT. State how many static runs were censored at
-  60 s.
-* Degradations (`delay`, `loss`): RESULT. Include the cost of hysteresis (about 4.5 s before
-  leaving a degraded path).
-* Congestion (`bandwidth`): RESULT. Report route changes and whether flows oscillated.
+* Hard failures (`link_fail`, `multi_fail`): hop count never recovers; `ospf_static`, `latency_only` and `adaptive` all reroute within a few seconds and are statistically indistinguishable at n = 5.
+* Degradations (`delay`, `loss`): no router is clearly better in `delay`. In `loss`, adaptive's mean latency is not significantly different from `ospf_static` (p = 0.135) and is worse than `latency_only`, but its fairness is higher (0.82 vs 0.52). We did not measure the hysteresis delay (about 4.5 s) separately.
+* Congestion (`bandwidth`): adaptive cuts mean latency from 336 to 248 ms and raises fairness from 0.48 to 0.91, at the cost of lower aggregate throughput (7.0 vs 11.6 Mbit/s) and 34.6 route changes per run, which suggests flows moved often.
 
-RESULT: does `adaptive` add anything over `latency_only`? Expected only for `loss` and
-`bandwidth`; state whether the data confirm it.
+Does `adaptive` add anything over `latency_only`? In our data, no. It was never significantly better, and it was significantly worse for p95 latency in `delay` and for mean and p95 latency in `loss` (Holm-corrected, additional analysis). It also made more route changes. The expectation that the loss and utilization terms would help in `loss` and `bandwidth` was not confirmed.
 
-RESULT: one sentence answering the research question as a whole, with its scope (one topology,
-one fault location, three flows, n = 5 per cell).
+Overall: on one topology, one fault location and three flows, with n = 5 per cell, reactive routing greatly improves recovery from failures and load-aware routing improves latency and fairness under congestion, but the composite cost did not outperform latency-only routing.
 
 ## 4. Limitations
 

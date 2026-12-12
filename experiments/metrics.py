@@ -133,9 +133,27 @@ def recovery_time(series, t0, event_t, clear_t, fraction=THRESHOLD_FRACTION, hol
 # ------------------------------------------------------------------ one result row
 RESULT_COLUMNS = ["run_id", "scenario", "router", "repeat", "recovery_time_s", "packets_lost",
                   "avg_latency_ms", "p95_latency_ms", "throughput_mbps", "fairness_jain",
-                  "route_changes", "recovered", "seed"]
+                  "route_changes", "recovered", "ping_recovery_s", "seed"]
 METRIC_COLUMNS = ["recovery_time_s", "packets_lost", "avg_latency_ms", "p95_latency_ms",
-                  "throughput_mbps", "fairness_jain", "route_changes"]
+                  "throughput_mbps", "fairness_jain", "route_changes", "ping_recovery_s"]
+
+
+def ping_recovery_time(samples, event_t, clear_t, hold=10):
+    """Seconds from the event until the first run of `hold` consecutive answered pings that
+    comes after the first lost ping. 0.0 if no ping is lost; clear_t - event_t if the flow
+    never recovers; None if there are no pings in the window."""
+    s = sorted(((t, r) for t, r in samples if event_t <= t < clear_t), key=lambda x: x[0])
+    if not s:
+        return None
+    first_loss = next((i for i, (_, r) in enumerate(s) if r is None), None)
+    if first_loss is None:
+        return 0.0
+    run = 0
+    for i in range(first_loss, len(s)):
+        run = run + 1 if s[i][1] is not None else 0
+        if run >= hold:
+            return max(0.0, s[i - hold + 1][0] - event_t)
+    return clear_t - event_t
 
 
 def compute_row(meta, series_by_flow, pings_by_flow, event_t, clear_t, t0, route_changes,
@@ -166,6 +184,7 @@ def compute_row(meta, series_by_flow, pings_by_flow, event_t, clear_t, t0, route
                     rtts.append(rtt)
     have_pings = any(event_t <= t < clear_t for s in pings_by_flow.values() for t, _ in s)
     rec, ok = recovery_time(series_by_flow.get(primary_flow, []), t0, event_t, clear_t)
+    prec = ping_recovery_time(pings_by_flow.get(primary_flow, []), event_t, clear_t)
     row = dict(meta)
     row.update({
         "recovery_time_s": None if rec is None else round(rec, 2),
@@ -176,5 +195,6 @@ def compute_row(meta, series_by_flow, pings_by_flow, event_t, clear_t, t0, route
         "fairness_jain": round(jain_index(means), 4) if flows else None,
         "route_changes": route_changes,
         "recovered": int(ok),
+        "ping_recovery_s": None if prec is None else round(prec, 2),
     })
     return {c: row.get(c) for c in RESULT_COLUMNS}

@@ -2,7 +2,7 @@
 
 Owner: Zainab Fatima (draft prepared from the implemented code and the other report sections).
 Status: draft. The contributions list is final; the last paragraph of section 4 is filled in from
-`08_experiments_and_results.md` after the full run (`RESULT` marker).
+`08_experiments_and_results.md`.
 
 ## 1. Problem
 
@@ -66,9 +66,7 @@ a double failure.
 5. **A reproducible system**: one topology file drives every component, more than 370 tests run
    without Mininet on every pull request, and the experiment runner resumes after a crash.
 
-RESULT: one or two sentences with the headline finding (recovery time and packets lost of
-`adaptive` against `ospf_static` for `link_fail` and `loss`, with intervals), from
-`experiments/results/summary.md`.
+**Headline finding.** In 100 Mininet runs (n = 5 per cell), reactive routing cut the packets lost in a link failure from about 589 (hop count) to about 11 (adaptive), and ping recovery from about 60 s to about 1 s. Adaptive was not significantly different from static OSPF-style routing on hard failures (19 pings, about 2 s), and adding loss and utilization to a latency-based cost gave no measurable gain over latency-only routing; it increased route changes and worsened latency under loss. Under bandwidth congestion, load-aware routing cut mean latency from 336 to 248 ms and raised fairness, at the cost of lower aggregate throughput.
 
 ## 5. Structure of the report
 

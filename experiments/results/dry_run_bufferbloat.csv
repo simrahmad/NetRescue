@@ -1,0 +1,5 @@
+run_id,scenario,router,repeat,recovery_time_s,packets_lost,avg_latency_ms,p95_latency_ms,throughput_mbps,fairness_jain,route_changes,recovered,seed
+403001,link_fail,latency_only,1,59.97,65,1772.62,2330.0,9.964,0.7687,11,0,2027
+404001,link_fail,adaptive,1,59.98,65,1774.58,2335.0,10.14,0.7053,14,0,2027
+402001,link_fail,ospf_static,1,59.97,94,1749.34,2319.5,10.315,0.6871,4,0,2027
+401001,link_fail,hopcount,1,59.98,606,1573.33,2348.7,10.138,0.3333,0,0,2027
